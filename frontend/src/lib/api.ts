@@ -1,4 +1,6 @@
+import { recordLatency } from "@/lib/latency";
 import type {
+  AnalyticsOverview,
   ApiEnvelope,
   Asset,
   AssetHistoryResponse,
@@ -8,10 +10,13 @@ import type {
   HealthStatus,
   Location,
   MaintenanceSchedule,
+  PartTransaction,
   Role,
+  SparePart,
   User,
   WorkOrder,
   WorkOrderDetail,
+  WorkOrderPart,
   WorkOrderStatus,
 } from "@/types/cmms";
 
@@ -60,6 +65,7 @@ async function request<T>(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
+  const t0 = typeof performance !== "undefined" ? performance.now() : 0;
   let res: Response;
   try {
     res = await fetch(`${API_BASE_URL}${path}`, {
@@ -74,6 +80,18 @@ async function request<T>(
       `Cannot reach backend API at ${API_BASE_URL}. Make sure the Go server is running.`
     );
   }
+  const clientMs =
+    typeof performance !== "undefined"
+      ? Math.max(0.05, Number((performance.now() - t0).toFixed(2)))
+      : 0;
+  const xCache = res.headers.get("X-Cache");
+  const serverTime = res.headers.get("X-Response-Time") || undefined;
+  recordLatency({
+    source: xCache === "HIT" ? "API_HIT" : "API_MISS",
+    clientMs,
+    serverHeader: serverTime,
+    endpoint: path.split("?")[0],
+  });
 
   let body: ApiEnvelope<T> | null = null;
   try {
@@ -235,12 +253,22 @@ export const api = {
       downtime_minutes?: number;
       labor_hours?: number;
       labor_cost?: number;
+      external_vendor_cost?: number;
       root_cause?: string;
       resolution_notes?: string;
     }
   ) =>
     request<WorkOrderDetail>(`/api/v1/work-orders/${id}/status`, {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  consumeWorkOrderPart: (
+    workOrderId: string,
+    payload: { spare_part_id: string; quantity_used: number; notes?: string }
+  ) =>
+    request<WorkOrderPart>(`/api/v1/work-orders/${workOrderId}/parts`, {
+      method: "POST",
       body: JSON.stringify(payload),
     }),
 
@@ -267,4 +295,51 @@ export const api = {
     request<WorkOrder>(`/api/v1/pm-schedules/${scheduleId}/generate-wo`, {
       method: "POST",
     }),
+
+  // Spare Parts Inventory & Ledger
+  listSpareParts: (filters?: {
+    category?: string;
+    search?: string;
+    low_stock?: string;
+  }) =>
+    request<SparePart[]>(
+      `/api/v1/spare-parts${buildQuery(filters || {})}`,
+      { method: "GET" }
+    ),
+
+  createSparePart: (payload: Record<string, unknown>) =>
+    request<SparePart>("/api/v1/spare-parts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateSparePart: (id: string, payload: Record<string, unknown>) =>
+    request<SparePart>(`/api/v1/spare-parts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  stockInSparePart: (
+    id: string,
+    payload: {
+      quantity: number;
+      transaction_type: "stock_in" | "adjustment";
+      unit_cost?: number;
+      notes?: string;
+    }
+  ) =>
+    request<SparePart>(`/api/v1/spare-parts/${id}/stock-in`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listPartTransactions: (sparePartId?: string) =>
+    request<PartTransaction[]>(
+      `/api/v1/spare-parts/transactions${buildQuery({ spare_part_id: sparePartId })}`,
+      { method: "GET" }
+    ),
+
+  // Cost Analytics
+  getAnalyticsOverview: () =>
+    request<AnalyticsOverview>("/api/v1/analytics/overview", { method: "GET" }),
 };

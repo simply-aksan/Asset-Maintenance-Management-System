@@ -165,8 +165,121 @@ export interface WorkOrderLog {
   created_at: string;
 }
 
+export interface WorkOrderPart {
+  id: string;
+  work_order_id: string;
+  spare_part_id: string;
+  part_number?: string;
+  part_name?: string;
+  unit?: string;
+  quantity_used: number;
+  unit_cost_snapshot: number;
+  total_cost: number;
+  added_by: string | null;
+  added_by_name?: string;
+  created_at: string;
+}
+
 export interface WorkOrderDetail extends WorkOrder {
+  parts_cost: number;
+  total_cost: number;
+  parts: WorkOrderPart[];
   logs: WorkOrderLog[];
+}
+
+export interface SparePart {
+  id: string;
+  part_number: string;
+  name: string;
+  category: string;
+  unit: string;
+  quantity_on_hand: number;
+  min_stock_level: number;
+  unit_cost: number;
+  storage_location: string;
+  supplier_name: string;
+  is_low_stock: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PartTransaction {
+  id: string;
+  spare_part_id: string;
+  part_number?: string;
+  part_name?: string;
+  unit?: string;
+  work_order_id: string | null;
+  wo_number?: string;
+  transaction_type: "stock_in" | "stock_out" | "adjustment";
+  quantity_delta: number;
+  unit_cost: number;
+  notes: string;
+  performed_by: string | null;
+  performed_by_name?: string;
+  created_at: string;
+}
+
+export interface MonthlyCostPoint {
+  month: string;
+  label: string;
+  parts_cost: number;
+  labor_cost: number;
+  vendor_cost: number;
+  total_cost: number;
+  wo_count: number;
+  downtime_minutes: number;
+}
+
+export interface AssetCostBreakdown {
+  asset_id: string;
+  asset_code: string;
+  asset_name: string;
+  category: string;
+  status: AssetStatus;
+  wo_count: number;
+  downtime_minutes: number;
+  parts_cost: number;
+  labor_cost: number;
+  vendor_cost: number;
+  total_cost: number;
+}
+
+export interface TypeCostBreakdown {
+  maintenance_type: MaintenanceType | string;
+  wo_count: number;
+  parts_cost: number;
+  labor_cost: number;
+  vendor_cost: number;
+  total_cost: number;
+}
+
+export interface CategoryCostBreakdown {
+  category: string;
+  asset_count: number;
+  wo_count: number;
+  total_cost: number;
+}
+
+export interface AnalyticsOverview {
+  total_maintenance_cost: number;
+  total_parts_cost: number;
+  total_labor_cost: number;
+  total_vendor_cost: number;
+  total_work_orders: number;
+  completed_work_orders: number;
+  preventive_count: number;
+  corrective_count: number;
+  pm_ratio_percent: number;
+  total_downtime_minutes: number;
+  avg_mttr_hours: number;
+  inventory_value: number;
+  total_skus: number;
+  low_stock_skus: number;
+  monthly_trend: MonthlyCostPoint[];
+  top_cost_assets: AssetCostBreakdown[];
+  by_maintenance_type: TypeCostBreakdown[];
+  by_asset_category: CategoryCostBreakdown[];
 }
 
 export interface AssetHistoryResponse {
