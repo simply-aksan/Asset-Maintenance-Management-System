@@ -7,8 +7,7 @@ interface NotchedCardProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * Signature CMMS card adapted from the Obsidian + Electric Orange reference:
- * rounded 24px surface with an obsidian top-right corner notch housing circular action buttons.
+ * Signature CMMS card with true smooth concave corner fillets inspired by the Obsidian + Orange reference.
  */
 export function NotchedCard({
   featured = false,
@@ -20,20 +19,32 @@ export function NotchedCard({
   return (
     <div
       className={cn(
-        "relative overflow-hidden rounded-[24px] p-5 transition-all duration-200",
+        "relative rounded-[24px] p-5 transition-all duration-150 will-change-transform",
         featured
-          ? "bg-gradient-to-br from-[#FFA947] to-[#FF9424] text-neutral-950 shadow-[0_12px_36px_-12px_rgba(255,159,56,0.38)]"
-          : "border border-white/8 bg-[#151518] text-neutral-100 hover:border-white/16 hover:bg-[#18181C]",
+          ? "bg-gradient-to-br from-[#FFAA4C] via-[#FFA036] to-[#F58B1F] text-neutral-950 shadow-[0_14px_38px_-14px_rgba(255,159,56,0.42)]"
+          : "border border-white/[0.06] bg-[#141417] text-neutral-100 hover:border-white/[0.13] hover:bg-[#17171B]",
         className
       )}
       {...props}
     >
       {actions && (
-        <div
-          className={cn(
-            "absolute top-0 right-0 z-10 flex items-center gap-2 rounded-bl-[24px] bg-[#08080A] pt-1.5 pr-1.5 pb-2.5 pl-3"
-          )}
-        >
+        <div className="absolute -top-px -right-px z-10 flex items-center gap-2 rounded-bl-[24px] bg-[#08080A] pt-1.5 pr-1.5 pb-2.5 pl-3">
+          {/* Left concave fillet connecting top edge smoothly into notch */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className="pointer-events-none absolute top-0 -left-[19px] h-5 w-5 text-[#08080A]"
+          >
+            <path d="M20 0H0C11.0457 0 20 8.9543 20 20V0Z" fill="currentColor" />
+          </svg>
+          {/* Bottom concave fillet connecting right edge smoothly into notch */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className="pointer-events-none absolute -bottom-[19px] right-0 h-5 w-5 text-[#08080A]"
+          >
+            <path d="M20 0H0C11.0457 0 20 8.9543 20 20V0Z" fill="currentColor" />
+          </svg>
           {actions}
         </div>
       )}
@@ -56,10 +67,10 @@ export function CircleActionButton({
     <button
       type="button"
       className={cn(
-        "inline-flex h-10 w-10 items-center justify-center rounded-full border transition-all cursor-pointer",
+        "inline-flex h-9 w-9 items-center justify-center rounded-full border transition-all duration-150 cursor-pointer",
         active
-          ? "border-[#FFA23A] bg-[#FFA23A]/15 text-[#FFA23A]"
-          : "border-white/15 bg-[#121215] text-neutral-200 hover:border-[#FFA23A]/60 hover:text-white",
+          ? "border-[#FFA23A]/80 bg-[#FFA23A]/15 text-[#FFA23A] hover:bg-[#FFA23A] hover:text-neutral-950"
+          : "border-white/12 bg-[#131317] text-neutral-300 hover:border-white/30 hover:bg-[#1C1C22] hover:text-white",
         className
       )}
       {...props}
