@@ -1,81 +1,77 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React from "react";
 import { useAuth } from "@/context/auth-context";
+import { useToast } from "@/context/toast-context";
 import { api, ApiError } from "@/lib/api";
+import { invalidateCache, mutateCache, useCachedQuery } from "@/lib/store";
 import type { Role, User } from "@/types/cmms";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { PillSelect, type PillOption } from "@/components/ui/pill-select";
 
-const roles: Role[] = ["admin", "manager", "technician", "operator"];
+const roleOptions: PillOption<Role>[] = [
+  { value: "admin", label: "ADMIN" },
+  { value: "manager", label: "MANAGER" },
+  { value: "technician", label: "TECHNICIAN" },
+  { value: "operator", label: "OPERATOR" },
+];
 
 export default function TeamPage() {
   const { user: currentUser } = useAuth();
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const { toast } = useToast();
 
-  const fetchUsers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const { data: users, isLoading } = useCachedQuery("users:list", () =>
+    api.listUsers()
+  );
+
+  // Instant 0ms optimistic role change with rollback
+  const handleRoleChange = async (target: User, role: Role) => {
+    const rollback = mutateCache<User[]>("users:list", (prev) =>
+      prev.map((u) => (u.id === target.id ? { ...u, role } : u))
+    );
     try {
-      const list = await api.listUsers();
-      setUsers(list);
+      await api.updateUserRole(target.id, role);
+      invalidateCache(["users:"]);
+      toast({
+        tone: "success",
+        title: `Role updated`,
+        description: `${target.full_name} → ${role.toUpperCase()}`,
+      });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to fetch users");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchUsers();
-  }, [fetchUsers]);
-
-  const handleRoleChange = async (targetId: string, role: Role) => {
-    setUpdatingId(targetId);
-    setError(null);
-    try {
-      const updated = await api.updateUserRole(targetId, role);
-      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to update role");
-    } finally {
-      setUpdatingId(null);
+      rollback();
+      toast({
+        tone: "error",
+        title: "Failed to update role",
+        description: err instanceof ApiError ? err.message : undefined,
+      });
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight uppercase text-white">
+        <h1 className="text-3xl font-bold tracking-[0.04em] uppercase text-white">
           TEAM &amp; RBAC
         </h1>
-        <p className="mt-1 text-sm text-neutral-400">
-          Kelola personel operasional dan hak akses sistem (Admin dapat mengubah role).
+        <p className="mt-1 text-sm text-neutral-500">
+          Kelola personel operasional dan hak akses sistem (Admin dapat mengubah role secara instan).
         </p>
       </div>
-
-      {error && (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
-          {error}
-        </div>
-      )}
 
       <Card>
         <CardHeader>
           <CardTitle>Registered Personnel</CardTitle>
-          <CardDescription>Total akun terdaftar: {users.length}</CardDescription>
+          <CardDescription>Total akun terdaftar: {users?.length ?? 0}</CardDescription>
         </CardHeader>
         <CardContent>
-          {loading ? (
-            <p className="text-sm text-neutral-400">Loading personnel list...</p>
+          {isLoading && !users ? (
+            <p className="text-sm text-neutral-500">Loading personnel list...</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="border-b border-white/8 text-[11px] uppercase tracking-wider text-neutral-500">
+                  <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-neutral-500">
                     <th className="py-3 pr-4">Name</th>
                     <th className="py-3 pr-4">Email</th>
                     <th className="py-3 pr-4">Department</th>
@@ -83,8 +79,8 @@ export default function TeamPage() {
                     <th className="py-3">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/6">
-                  {users.map((u) => (
+                <tbody className="divide-y divide-white/[0.05]">
+                  {(users || []).map((u) => (
                     <tr key={u.id} className="hover:bg-white/[0.02]">
                       <td className="py-3.5 pr-4 font-medium text-white">
                         {u.full_name}
@@ -97,20 +93,12 @@ export default function TeamPage() {
                       </td>
                       <td className="py-3.5 pr-4">
                         {currentUser?.role === "admin" && u.id !== currentUser.id ? (
-                          <select
+                          <PillSelect
                             value={u.role}
-                            disabled={updatingId === u.id}
-                            onChange={(e) =>
-                              void handleRoleChange(u.id, e.target.value as Role)
-                            }
-                            className="rounded-full border border-white/15 bg-[#0E0E11] px-3 py-1 text-xs font-medium uppercase text-white focus:border-[#FFA23A] focus:outline-none"
-                          >
-                            {roles.map((r) => (
-                              <option key={r} value={r}>
-                                {r}
-                              </option>
-                            ))}
-                          </select>
+                            options={roleOptions}
+                            onChange={(nextRole) => void handleRoleChange(u, nextRole)}
+                            className="w-36"
+                          />
                         ) : (
                           <Badge variant="warning" className="uppercase">
                             {u.role}

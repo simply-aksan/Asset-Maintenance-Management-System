@@ -1,21 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  CalendarClock,
-  Gauge,
-  Play,
-  Plus,
-} from "lucide-react";
+import { CalendarClock, Gauge, Play, Plus } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
-import type {
-  Asset,
-  Criticality,
-  MaintenanceSchedule,
-  User,
-} from "@/types/cmms";
+import { useToast } from "@/context/toast-context";
+import { invalidateCache, useCachedQuery } from "@/lib/store";
+import type { Criticality, MaintenanceSchedule } from "@/types/cmms";
 import { formatDateTime, priorityDots } from "@/lib/cmms-helpers";
 import { NotchedCard } from "@/components/ui/notched-card";
 import { DotMeter } from "@/components/ui/dot-meter";
@@ -27,16 +19,21 @@ import { Modal } from "@/components/ui/modal";
 export default function SchedulesPage() {
   const router = useRouter();
   const { user } = useAuth();
+  const { toast } = useToast();
   const canManage = user?.role === "admin" || user?.role === "manager";
   const canGenerate = canManage || user?.role === "technician";
 
-  const [schedules, setSchedules] = useState<MaintenanceSchedule[]>([]);
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [generatingId, setGeneratingId] = useState<string | null>(null);
+  const { data: schedules, isLoading } = useCachedQuery("schedules:list", () =>
+    api.listSchedules()
+  );
+  const { data: assets } = useCachedQuery("assets:list", () => api.listAssets());
+  const { data: users } = useCachedQuery(
+    canManage ? "users:list" : null,
+    () => api.listUsers(),
+    { enabled: canManage }
+  );
 
+  const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [assetId, setAssetId] = useState("");
   const [title, setTitle] = useState("");
@@ -48,40 +45,16 @@ export default function SchedulesPage() {
   const [assignedTo, setAssignedTo] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setError(null);
-    try {
-      const [schedList, assetList] = await Promise.all([
-        api.listSchedules(),
-        api.listAssets(),
-      ]);
-      setSchedules(schedList);
-      setAssets(assetList);
-      if (canManage) {
-        api.listUsers().then(setUsers).catch(() => {});
-      }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to load PM schedules");
-    } finally {
-      setLoading(false);
-    }
-  }, [canManage]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const chosenAsset = assetId || assets[0]?.id;
+    const chosenAsset = assetId || assets?.[0]?.id;
     if (!chosenAsset) {
-      setError("Pilih aset terlebih dahulu.");
+      toast({ tone: "error", title: "Pilih aset terlebih dahulu" });
       return;
     }
     setSaving(true);
-    setError(null);
     try {
-      const matchedAsset = assets.find((a) => a.id === chosenAsset);
+      const matchedAsset = assets?.find((a) => a.id === chosenAsset);
       const meterInt =
         triggerType === "time_based" ? null : Number(intervalMeter) || 250;
       const nextDueMeter =
@@ -104,9 +77,14 @@ export default function SchedulesPage() {
       setTitle("");
       setDescription("");
       setCreateOpen(false);
-      await loadData();
+      invalidateCache(["schedules:", "dashboard:"]);
+      toast({ tone: "success", title: "PM Schedule created" });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to create schedule");
+      toast({
+        tone: "error",
+        title: "Failed to create schedule",
+        description: err instanceof ApiError ? err.message : undefined,
+      });
     } finally {
       setSaving(false);
     }
@@ -114,12 +92,21 @@ export default function SchedulesPage() {
 
   const handleGenerateWO = async (sched: MaintenanceSchedule) => {
     setGeneratingId(sched.id);
-    setError(null);
     try {
       const wo = await api.generateScheduleWO(sched.id);
+      invalidateCache(["schedules:", "work-orders:", "dashboard:", "analytics:"]);
+      toast({
+        tone: "success",
+        title: `Generated ${wo.wo_number}`,
+        description: sched.title,
+      });
       router.push(`/work-orders?open=${wo.id}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to generate Work Order");
+      toast({
+        tone: "error",
+        title: "Failed to generate Work Order",
+        description: err instanceof ApiError ? err.message : undefined,
+      });
     } finally {
       setGeneratingId(null);
     }
@@ -140,10 +127,10 @@ export default function SchedulesPage() {
   };
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-8">
       <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div className="flex flex-wrap items-center gap-4">
-          <h1 className="text-3xl font-bold tracking-[0.04em] uppercase text-white">
+          <h1 className="font-display text-3xl font-bold tracking-[0.04em] uppercase text-white">
             PREVENTIVE PM
           </h1>
           {canManage && (
@@ -153,34 +140,27 @@ export default function SchedulesPage() {
             </Button>
           )}
         </div>
-        <p className="text-sm text-neutral-400">
-          Jadwal perawatan rutin berbasis kalender &amp; <em>hour meter</em> — klik{" "}
-          <strong className="text-[#FFA23A]">Generate WO</strong> untuk menerbitkan perintah kerja.
+        <p className="text-sm text-neutral-500">
+          Jadwal rutin berbasis kalender &amp; <em className="text-neutral-300">hour meter</em> — 1 klik untuk menerbitkan Work Order.
         </p>
       </div>
 
-      {error && (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
-          {error}
-        </div>
-      )}
-
-      {loading ? (
+      {isLoading && !schedules ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="h-56 animate-pulse rounded-[24px] border border-white/8 bg-[#151518]"
+              className="h-52 animate-pulse rounded-[24px] border border-white/[0.06] bg-[#141417]"
             />
           ))}
         </div>
-      ) : schedules.length === 0 ? (
-        <div className="rounded-[24px] border border-dashed border-white/12 bg-[#121215] p-12 text-center text-sm text-neutral-400">
+      ) : (schedules?.length || 0) === 0 ? (
+        <div className="rounded-[24px] border border-dashed border-white/10 bg-[#111114] p-12 text-center text-sm text-neutral-500">
           Belum ada jadwal Preventive Maintenance.
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {schedules.map((sched) => {
+          {(schedules || []).map((sched) => {
             const overdue = isOverdue(sched);
             return (
               <NotchedCard key={sched.id} featured={overdue}>
@@ -191,7 +171,7 @@ export default function SchedulesPage() {
                         className={
                           overdue
                             ? "rounded-full bg-neutral-950 px-2.5 py-0.5 font-mono text-xs font-bold text-[#FFA23A]"
-                            : "rounded-full bg-white/8 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#FFA23A]"
+                            : "rounded-full bg-white/[0.07] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#FFA23A]"
                         }
                       >
                         {sched.asset_code}
@@ -204,8 +184,8 @@ export default function SchedulesPage() {
                     <h3
                       className={
                         overdue
-                          ? "mt-3.5 text-base font-bold text-neutral-950"
-                          : "mt-3.5 text-base font-semibold text-white"
+                          ? "font-display mt-3.5 text-[16px] leading-[1.3] font-bold tracking-[-0.015em] text-neutral-950"
+                          : "font-display mt-3.5 text-[16px] leading-[1.3] font-semibold tracking-[-0.015em] text-white"
                       }
                     >
                       {sched.title}
@@ -213,23 +193,12 @@ export default function SchedulesPage() {
                     <p
                       className={
                         overdue
-                          ? "mt-1 text-xs text-neutral-950/75"
-                          : "mt-1 text-xs text-neutral-400"
+                          ? "mt-0.5 text-xs text-neutral-950/75"
+                          : "mt-0.5 text-xs text-neutral-500"
                       }
                     >
                       {sched.asset_name}
                     </p>
-                    {sched.description && (
-                      <p
-                        className={
-                          overdue
-                            ? "mt-2 line-clamp-2 text-xs text-neutral-950/80"
-                            : "mt-2 line-clamp-2 text-xs text-neutral-400"
-                        }
-                      >
-                        {sched.description}
-                      </p>
-                    )}
                   </div>
 
                   <div className="space-y-3 border-t border-current/10 pt-3">
@@ -286,23 +255,22 @@ export default function SchedulesPage() {
         </div>
       )}
 
-      {/* Create PM Schedule Modal */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="New Preventive Maintenance Schedule"
-        subtitle="Atur interval kalender (hari) dan/atau meteran operasi (hour meter / km)."
+        subtitle="Atur interval kalender (hari) dan/atau meteran operasi."
       >
         <form onSubmit={handleCreate} className="space-y-4">
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-neutral-300">Asset</label>
             <select
               required
-              value={assetId || assets[0]?.id || ""}
+              value={assetId || assets?.[0]?.id || ""}
               onChange={(e) => setAssetId(e.target.value)}
-              className="h-10 w-full rounded-xl border border-white/12 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
+              className="h-10 w-full rounded-xl border border-white/10 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
             >
-              {assets.map((a) => (
+              {(assets || []).map((a) => (
                 <option key={a.id} value={a.id}>
                   [{a.asset_code}] {a.name} ({a.current_meter} {a.meter_unit})
                 </option>
@@ -328,7 +296,7 @@ export default function SchedulesPage() {
                 onChange={(e) =>
                   setTriggerType(e.target.value as "time_based" | "meter_based" | "both")
                 }
-                className="h-10 w-full rounded-xl border border-white/12 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
+                className="h-10 w-full rounded-xl border border-white/10 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
               >
                 <option value="both">Time + Meter</option>
                 <option value="time_based">Time-Based Only</option>
@@ -340,7 +308,7 @@ export default function SchedulesPage() {
               <select
                 value={defaultPriority}
                 onChange={(e) => setDefaultPriority(e.target.value as Criticality)}
-                className="h-10 w-full rounded-xl border border-white/12 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
+                className="h-10 w-full rounded-xl border border-white/10 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
               >
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
@@ -375,16 +343,16 @@ export default function SchedulesPage() {
             )}
           </div>
 
-          {users.length > 0 && (
+          {(users?.length || 0) > 0 && (
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-neutral-300">Default Technician</label>
               <select
                 value={assignedTo}
                 onChange={(e) => setAssignedTo(e.target.value)}
-                className="h-10 w-full rounded-xl border border-white/12 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
+                className="h-10 w-full rounded-xl border border-white/10 bg-[#0E0E11] px-3 text-sm text-white focus:border-[#FFA23A] focus:outline-none"
               >
                 <option value="">Unassigned</option>
-                {users.map((u) => (
+                {(users || []).map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.full_name} ({u.role})
                   </option>
@@ -400,7 +368,7 @@ export default function SchedulesPage() {
               placeholder="Langkah inspeksi dan penggantian rutin..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-xl border border-white/12 bg-[#0E0E11] p-3 text-sm text-white placeholder:text-neutral-500 focus:border-[#FFA23A] focus:outline-none"
+              className="w-full rounded-xl border border-white/10 bg-[#0E0E11] p-3 text-sm text-white placeholder:text-neutral-500 focus:border-[#FFA23A] focus:outline-none"
             />
           </div>
 

@@ -1,20 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { QRCodeSVG } from "qrcode.react";
-import {
-  ArrowLeft,
-  Gauge,
-  History,
-  Plus,
-  QrCode,
-  Wrench,
-} from "lucide-react";
+import { ArrowLeft, Gauge, History, Plus, QrCode, Wrench } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
-import type { AssetHistoryResponse, AssetStatus, User } from "@/types/cmms";
+import { useToast } from "@/context/toast-context";
+import { invalidateCache, mutateCache, useCachedQuery } from "@/lib/store";
+import type { Asset, AssetHistoryResponse, AssetStatus } from "@/types/cmms";
 import {
   assetHealthDots,
   formatCategory,
@@ -28,54 +23,72 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DotMeter } from "@/components/ui/dot-meter";
+import { PillSelect, type PillOption } from "@/components/ui/pill-select";
 import { QRModal } from "@/components/cmms/qr-modal";
 import { WorkOrderModal } from "@/components/cmms/work-order-modal";
+
+const statusOptions: PillOption<AssetStatus>[] = [
+  { value: "operational", label: "Operational" },
+  { value: "under_maintenance", label: "Under Maintenance" },
+  { value: "down", label: "Down" },
+  { value: "retired", label: "Retired" },
+];
 
 export default function AssetDetailPage() {
   const params = useParams<{ id: string }>();
   const { user } = useAuth();
+  const { toast } = useToast();
   const canManage = user?.role === "admin" || user?.role === "manager";
+  const cacheKey = params?.id ? `asset:history:${params.id}` : null;
 
-  const [data, setData] = useState<AssetHistoryResponse | null>(null);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, isLoading } = useCachedQuery(
+    cacheKey,
+    () => api.getAssetHistory(params.id),
+    { enabled: Boolean(params?.id) }
+  );
+  const { data: users } = useCachedQuery(
+    canManage ? "users:list" : null,
+    () => api.listUsers(),
+    { enabled: canManage }
+  );
 
   const [meterValue, setMeterValue] = useState("");
   const [meterNotes, setMeterNotes] = useState("");
   const [meterSaving, setMeterSaving] = useState(false);
-
   const [qrOpen, setQrOpen] = useState(false);
   const [woOpen, setWoOpen] = useState(false);
 
-  const loadHistory = useCallback(async () => {
-    if (!params?.id) return;
-    setError(null);
-    try {
-      const res = await api.getAssetHistory(params.id);
-      setData(res);
-      setMeterValue(String(res.asset.current_meter));
-      if (canManage) {
-        api.listUsers().then(setUsers).catch(() => {});
-      }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to load asset details");
-    } finally {
-      setLoading(false);
-    }
-  }, [params?.id, canManage]);
-
   useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
+    if (data?.asset) {
+      setMeterValue(String(data.asset.current_meter));
+    }
+  }, [data?.asset]);
 
+  // Instant 0ms optimistic asset status update
   const handleStatusChange = async (status: AssetStatus) => {
-    if (!data) return;
+    if (!data || !cacheKey) return;
+    const rbDetail = mutateCache<AssetHistoryResponse>(cacheKey, (prev) => ({
+      ...prev,
+      asset: { ...prev.asset, status },
+    }));
+    const rbList = mutateCache<Asset[]>("assets:list", (prev) =>
+      prev.map((a) => (a.id === data.asset.id ? { ...a, status } : a))
+    );
     try {
       await api.updateAsset(data.asset.id, { status });
-      await loadHistory();
+      invalidateCache(["assets:", "dashboard:", `asset:history:${data.asset.id}`]);
+      toast({
+        tone: "success",
+        title: `${data.asset.asset_code} → ${formatStatus(status)}`,
+      });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to update status");
+      rbDetail();
+      rbList();
+      toast({
+        tone: "error",
+        title: "Status update failed",
+        description: err instanceof ApiError ? err.message : undefined,
+      });
     }
   };
 
@@ -83,26 +96,34 @@ export default function AssetDetailPage() {
     e.preventDefault();
     if (!data) return;
     setMeterSaving(true);
-    setError(null);
     try {
       await api.addMeterReading(data.asset.id, {
         reading_value: Number(meterValue),
         notes: meterNotes,
       });
       setMeterNotes("");
-      await loadHistory();
+      invalidateCache([`asset:history:${data.asset.id}`, "assets:", "schedules:", "dashboard:"]);
+      toast({
+        tone: "success",
+        title: "Meter reading recorded",
+        description: `${Number(meterValue).toLocaleString()} ${data.asset.meter_unit}`,
+      });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to record meter reading");
+      toast({
+        tone: "error",
+        title: "Failed to record meter",
+        description: err instanceof ApiError ? err.message : undefined,
+      });
     } finally {
       setMeterSaving(false);
     }
   };
 
-  if (loading) {
+  if (isLoading && !data) {
     return (
       <div className="space-y-4">
-        <div className="h-12 w-64 animate-pulse rounded-full bg-[#151518]" />
-        <div className="h-72 animate-pulse rounded-[24px] bg-[#151518]" />
+        <div className="h-12 w-64 animate-pulse rounded-full bg-[#141417]" />
+        <div className="h-72 animate-pulse rounded-[24px] bg-[#141417]" />
       </div>
     );
   }
@@ -110,7 +131,7 @@ export default function AssetDetailPage() {
   if (!data) {
     return (
       <div className="rounded-[24px] border border-rose-500/30 bg-rose-500/10 p-6 text-sm text-rose-200">
-        {error || "Asset not found."}
+        Asset not found.
       </div>
     );
   }
@@ -127,7 +148,7 @@ export default function AssetDetailPage() {
         <div className="flex items-center gap-3">
           <Link
             href="/assets"
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/12 bg-[#151518] text-neutral-300 hover:border-white/25 hover:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-[#141417] text-neutral-300 hover:border-white/25 hover:text-white"
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
@@ -146,18 +167,14 @@ export default function AssetDetailPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {canManage && (
-            <select
+            <PillSelect
               value={asset.status}
-              onChange={(e) => void handleStatusChange(e.target.value as AssetStatus)}
-              className="h-10 rounded-full border border-white/15 bg-[#151518] px-4 text-xs font-medium text-white focus:border-[#FFA23A] focus:outline-none"
-            >
-              <option value="operational">Operational</option>
-              <option value="under_maintenance">Under Maintenance</option>
-              <option value="down">Down</option>
-              <option value="retired">Retired</option>
-            </select>
+              options={statusOptions}
+              onChange={(next) => void handleStatusChange(next)}
+              className="w-44"
+            />
           )}
           <Button variant="dark" onClick={() => setQrOpen(true)}>
             <QrCode className="h-4 w-4 text-[#FFA23A]" />
@@ -170,22 +187,13 @@ export default function AssetDetailPage() {
         </div>
       </div>
 
-      {error && (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
-          {error}
-        </div>
-      )}
-
-      {/* Top Grid: Specs + QR Tag + Hour Meter Logger */}
       <div className="grid gap-5 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
             <div className="flex items-center justify-between">
               <div>
                 <CardTitle>Asset Specifications</CardTitle>
-                <CardDescription>
-                  Master identity &amp; operational telemetry
-                </CardDescription>
+                <CardDescription>Master identity &amp; operational telemetry</CardDescription>
               </div>
               <DotMeter level={assetHealthDots(asset.status, asset.criticality)} />
             </div>
@@ -230,7 +238,6 @@ export default function AssetDetailPage() {
           </CardContent>
         </Card>
 
-        {/* Inline QR Card */}
         <Card>
           <CardHeader>
             <CardTitle>Field QR Tag</CardTitle>
@@ -250,9 +257,7 @@ export default function AssetDetailPage() {
         </Card>
       </div>
 
-      {/* Bottom Grid: Maintenance History + Meter Readings */}
       <div className="grid gap-5 lg:grid-cols-3">
-        {/* Maintenance History */}
         <Card className="lg:col-span-2">
           <CardHeader>
             <div className="flex items-center gap-2">
@@ -260,21 +265,19 @@ export default function AssetDetailPage() {
               <CardTitle>Maintenance History ({work_orders.length})</CardTitle>
             </div>
             <CardDescription>
-              Rekam medis lengkap seluruh Work Order Preventive &amp; Corrective pada aset ini.
+              Rekam medis seluruh Work Order Preventive &amp; Corrective pada aset ini.
             </CardDescription>
           </CardHeader>
           <CardContent>
             {work_orders.length === 0 ? (
-              <p className="text-sm text-neutral-500">
-                Belum ada riwayat maintenance untuk aset ini.
-              </p>
+              <p className="text-sm text-neutral-500">Belum ada riwayat maintenance.</p>
             ) : (
               <div className="space-y-3">
                 {work_orders.map((wo) => (
                   <Link
                     key={wo.id}
                     href={`/work-orders?open=${wo.id}`}
-                    className="block rounded-2xl border border-white/8 bg-[#101013] p-4 transition-colors hover:border-[#FFA23A]/50"
+                    className="block rounded-2xl border border-white/[0.06] bg-[#0F0F12] p-4 transition-colors hover:border-[#FFA23A]/45"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -294,9 +297,7 @@ export default function AssetDetailPage() {
                       </span>
                     </div>
 
-                    <h4 className="mt-2 text-sm font-semibold text-white">
-                      {wo.title}
-                    </h4>
+                    <h4 className="mt-2 text-sm font-semibold text-white">{wo.title}</h4>
                     {wo.resolution_notes && (
                       <p className="mt-1 text-xs text-neutral-400">
                         Resolution: {wo.resolution_notes}
@@ -314,16 +315,13 @@ export default function AssetDetailPage() {
           </CardContent>
         </Card>
 
-        {/* Hour Meter / KM Logger */}
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
               <Gauge className="h-4 w-4 text-[#FFA23A]" />
               <CardTitle>Meter Readings</CardTitle>
             </div>
-            <CardDescription>
-              Update pembacaan {asset.meter_unit} terbaru (atomik).
-            </CardDescription>
+            <CardDescription>Update pembacaan {asset.meter_unit} terbaru.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
             <form onSubmit={handleAddMeter} className="space-y-3">
@@ -352,21 +350,21 @@ export default function AssetDetailPage() {
               </Button>
             </form>
 
-            <div className="space-y-2 border-t border-white/8 pt-4">
+            <div className="space-y-2 border-t border-white/[0.06] pt-4">
               {meter_readings.length === 0 ? (
-                <p className="text-xs text-neutral-500">Belum ada log pembacaan meter.</p>
+                <p className="text-xs text-neutral-500">Belum ada log meter.</p>
               ) : (
                 meter_readings.map((mr) => (
                   <div
                     key={mr.id}
-                    className="flex items-center justify-between rounded-xl border border-white/6 bg-[#0E0E11] px-3 py-2 text-xs"
+                    className="flex items-center justify-between rounded-xl border border-white/[0.05] bg-[#0D0D10] px-3 py-2 text-xs"
                   >
                     <div>
                       <p className="font-mono font-semibold text-white">
                         {mr.reading_value.toLocaleString()} {asset.meter_unit}
                       </p>
                       <p className="text-[11px] text-neutral-500">
-                        {mr.recorded_by_name || "Operator"} {mr.notes ? `• ${mr.notes}` : ""}
+                        {mr.recorded_by_name || "Operator"} {mr.notes ? `· ${mr.notes}` : ""}
                       </p>
                     </div>
                     <span className="font-mono text-[10px] text-neutral-500">
@@ -385,9 +383,12 @@ export default function AssetDetailPage() {
         open={woOpen}
         onClose={() => setWoOpen(false)}
         assets={[asset]}
-        users={users}
+        users={users || []}
         defaultAssetId={asset.id}
-        onCreated={() => void loadHistory()}
+        onCreated={() => {
+          invalidateCache([`asset:history:${asset.id}`, "work-orders:", "dashboard:", "analytics:"]);
+          toast({ tone: "success", title: "Work Order created" });
+        }}
       />
     </div>
   );
