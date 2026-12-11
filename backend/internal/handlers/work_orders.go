@@ -299,6 +299,43 @@ func (h *WorkOrderHandler) fetchWorkOrderDetail(ctx context.Context, id string) 
 		logs = append(logs, entry)
 	}
 	detail.Logs = logs
+
+	partRows, err := h.db.Query(ctx, `
+		SELECT
+			wp.id, wp.work_order_id, wp.spare_part_id,
+			sp.part_number, sp.name, sp.unit,
+			wp.quantity_used::float8, wp.unit_cost_snapshot::float8, wp.total_cost::float8,
+			wp.added_by::text, COALESCE(u.full_name, 'System'),
+			wp.created_at
+		FROM work_order_parts wp
+		JOIN spare_parts sp ON sp.id = wp.spare_part_id
+		LEFT JOIN users u ON u.id = wp.added_by
+		WHERE wp.work_order_id = $1
+		ORDER BY wp.created_at ASC
+	`, id)
+	if err != nil {
+		return detail, err
+	}
+	defer partRows.Close()
+
+	parts := make([]models.WorkOrderPart, 0)
+	var partsCost float64
+	for partRows.Next() {
+		var p models.WorkOrderPart
+		if err := partRows.Scan(
+			&p.ID, &p.WorkOrderID, &p.SparePartID,
+			&p.PartNumber, &p.PartName, &p.Unit,
+			&p.QuantityUsed, &p.UnitCostSnapshot, &p.TotalCost,
+			&p.AddedBy, &p.AddedByName, &p.CreatedAt,
+		); err != nil {
+			return detail, err
+		}
+		partsCost += p.TotalCost
+		parts = append(parts, p)
+	}
+	detail.Parts = parts
+	detail.PartsCost = partsCost
+	detail.TotalCost = partsCost + wo.LaborCost + wo.ExternalVendorCost
 	return detail, nil
 }
 
@@ -505,6 +542,11 @@ func (h *WorkOrderHandler) UpdateStatus(w http.ResponseWriter, r *http.Request) 
 	if req.LaborCost != nil {
 		sets = append(sets, fmt.Sprintf("labor_cost = $%d", idx))
 		args = append(args, *req.LaborCost)
+		idx++
+	}
+	if req.ExternalVendorCost != nil {
+		sets = append(sets, fmt.Sprintf("external_vendor_cost = $%d", idx))
+		args = append(args, *req.ExternalVendorCost)
 		idx++
 	}
 	if req.RootCause != nil {
